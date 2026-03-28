@@ -1,0 +1,20 @@
+pluginManagement { includeBuild("../node_modules/@react-native/gradle-plugin") }
+plugins { id("com.facebook.react.settings") }
+extensions.configure(com.facebook.react.ReactSettingsExtension){ ex -> ex.autolinkLibrariesFromCommand() }
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+    repositories {
+        google()
+        mavenCentral()
+        maven { url = uri("https://www.jitpack.io") }
+    }
+}
+rootProject.name = 'DualApp'
+include ':app'
+include ':black-reflection'
+project(':black-reflection').projectDir = new File(rootDir, 'virtualization/black-reflection')
+include ':compiler'
+project(':compiler').projectDir = new File(rootDir, 'virtualization/compiler')
+include ':Bcore'
+project(':Bcore').projectDir = new File(rootDir, 'virtualization/Bcore')
+includeBuild('../node_modules/@react-native/gradle-plugin')
