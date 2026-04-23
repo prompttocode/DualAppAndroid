@@ -37,3 +37,4 @@ Android-first React Native shell for a virtualized multi-instance app runner.
 - Split APK import is stored and surfaced in diagnostics, but install currently falls back to the chosen base APK path.
 - Google apps, banking apps, anti-cheat games, and Play Integrity-heavy apps are still best-effort only.
 - iOS is intentionally out of scope for cloning and only shows an unsupported screen.
+# DualAppAndroid
