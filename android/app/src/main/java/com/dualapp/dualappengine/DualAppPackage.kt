@@ -1,4 +1,4 @@
-package com.dualapp.dualappengine
+package com.hoangnamvu.app.dualappengine
 
 import com.facebook.react.BaseReactPackage
 import com.facebook.react.bridge.NativeModule

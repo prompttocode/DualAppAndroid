@@ -1,4 +1,4 @@
-package com.dualapp.dualappengine
+package com.hoangnamvu.app.dualappengine
 
 import android.app.Application
 import android.content.Context

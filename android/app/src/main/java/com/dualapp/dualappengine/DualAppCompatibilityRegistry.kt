@@ -1,4 +1,6 @@
-package com.dualapp.dualappengine
+package com.hoangnamvu.app.dualappengine
+
+import java.util.Locale
 
 data class CompatibilityProfileModel(
     val packagePattern: String,

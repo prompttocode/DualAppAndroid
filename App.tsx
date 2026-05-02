@@ -1,14 +1,9 @@
-import {
-  startTransition,
-  useDeferredValue,
-  useEffect,
-  useState,
-  type ReactNode,
-} from 'react';
+import { useDeferredValue, useEffect, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
-  FlatList,
+  Alert,
   Image,
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -18,7 +13,11 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  ToastAndroid,
+  useWindowDimensions,
   View,
+  type StyleProp,
+  type ViewStyle,
 } from 'react-native';
 
 import DualAppEngine, {
@@ -27,20 +26,47 @@ import DualAppEngine, {
   type HostApp,
   type ImportedApp,
 } from './src/native/DualAppEngine';
-import {formatBytes, formatDateTime, joinFlags} from './src/utils/format';
+import {
+  APP_LANGUAGE_OPTIONS,
+  APP_STRINGS,
+  DEFAULT_APP_LANGUAGE,
+  normalizeAppLanguageCode,
+  resolveAppLanguageOption,
+  type AppLanguageCode,
+} from './src/i18n/appLanguage';
+import { formatBytes } from './src/utils/format';
 
-type TabKey = 'apps' | 'clones' | 'details' | 'diagnostics';
+const COLORS = {
+  background: '#101010',
+  header: '#1f1f1f',
+  surface: '#202020',
+  surfaceRaised: '#262626',
+  surfacePressed: '#303030',
+  text: '#f5f5f5',
+  textSoft: '#c8c8c8',
+  textMuted: '#8c8c8c',
+  border: '#2d2d2d',
+  borderStrong: '#3a3a3a',
+  accent: '#5875ff',
+  accentSoft: '#222a52',
+  danger: '#ff5b51',
+  success: '#78d18a',
+  warning: '#ffc857',
+  overlay: 'rgba(0, 0, 0, 0.64)',
+};
+
+const LAUNCHER_COLUMNS = 3;
+const LAUNCHER_HORIZONTAL_PADDING = 20;
+const LAUNCHER_COLUMN_GAP = 12;
 
 function App() {
   if (Platform.OS !== 'android') {
     return (
       <SafeAreaView style={styles.unsupportedRoot}>
-        <StatusBar barStyle="light-content" />
-        <Text style={styles.unsupportedTitle}>DualApp is Android-only</Text>
+        <StatusBar barStyle="light-content" backgroundColor={COLORS.header} />
+        <Text style={styles.unsupportedTitle}>Clone App</Text>
         <Text style={styles.unsupportedBody}>
-          Virtualized cloning depends on native Android container hooks. This shell stays here so
-          the product can share branding and docs across platforms, but cloning is intentionally
-          out of scope on iOS.
+          {APP_STRINGS[DEFAULT_APP_LANGUAGE].unsupportedBody}
         </Text>
       </SafeAreaView>
     );
@@ -50,83 +76,127 @@ function App() {
 }
 
 function AndroidApp() {
-  const [activeTab, setActiveTab] = useState<TabKey>('apps');
+  const { width: windowWidth } = useWindowDimensions();
+  const [languageCode, setLanguageCode] =
+    useState<AppLanguageCode>(DEFAULT_APP_LANGUAGE);
   const [hostApps, setHostApps] = useState<ReadonlyArray<HostApp>>([]);
-  const [importedApps, setImportedApps] = useState<ReadonlyArray<ImportedApp>>([]);
+  const [importedApps, setImportedApps] = useState<ReadonlyArray<ImportedApp>>(
+    [],
+  );
   const [clones, setClones] = useState<ReadonlyArray<CloneInstance>>([]);
-  const [diagnostics, setDiagnostics] = useState<EngineHealthReport | null>(null);
+  const [diagnostics, setDiagnostics] = useState<EngineHealthReport | null>(
+    null,
+  );
   const [selectedCloneId, setSelectedCloneId] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [apkPath, setApkPath] = useState('');
+  const [appSearchQuery, setAppSearchQuery] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const deferredSearch = useDeferredValue(searchQuery.trim().toLowerCase());
+  const [addPickerVisible, setAddPickerVisible] = useState(false);
+  const [toolsVisible, setToolsVisible] = useState(false);
+  const [languagePickerVisible, setLanguagePickerVisible] = useState(false);
+  const [renameDraft, setRenameDraft] = useState<CloneInstance | null>(null);
+  const [renameName, setRenameName] = useState('');
+  const [cloneMenuDraft, setCloneMenuDraft] = useState<CloneInstance | null>(
+    null,
+  );
 
-  const selectedClone = clones.find(clone => clone.instanceId === selectedCloneId) ?? null;
+  const deferredAppSearch = useDeferredValue(
+    appSearchQuery.trim().toLowerCase(),
+  );
+  const t = APP_STRINGS[languageCode];
+  const currentLanguage = resolveAppLanguageOption(languageCode);
 
-  const filteredHostApps = deferredSearch
+  const filteredHostApps = deferredAppSearch
     ? hostApps.filter(app => {
         return (
-          app.label.toLowerCase().includes(deferredSearch) ||
-          app.package.toLowerCase().includes(deferredSearch)
+          app.label.toLowerCase().includes(deferredAppSearch) ||
+          app.package.toLowerCase().includes(deferredAppSearch)
         );
       })
     : hostApps;
 
-  const filteredImportedApps = deferredSearch
-    ? importedApps.filter(app => {
-        return (
-          app.displayName.toLowerCase().includes(deferredSearch) ||
-          app.packageName.toLowerCase().includes(deferredSearch)
-        );
-      })
-    : importedApps;
+  const tileSize = Math.floor(
+    (windowWidth -
+      LAUNCHER_HORIZONTAL_PADDING * 2 -
+      LAUNCHER_COLUMN_GAP * (LAUNCHER_COLUMNS - 1)) /
+      LAUNCHER_COLUMNS,
+  );
+  const launcherTileStyle = {
+    width: Math.max(84, Math.min(112, tileSize)),
+    height: Math.max(84, Math.min(112, tileSize)),
+  };
 
   useEffect(() => {
-    void refreshAll();
+    let active = true;
+
+    DualAppEngine.getAppLanguage()
+      .then(savedLanguageCode => {
+        if (active) {
+          setLanguageCode(normalizeAppLanguageCode(savedLanguageCode));
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setLanguageCode(DEFAULT_APP_LANGUAGE);
+        }
+      });
+
+    refreshAll(null);
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (selectedCloneId) {
-      void refreshDiagnostics(selectedCloneId);
+    if (!successMessage) {
+      return undefined;
     }
-  }, [selectedCloneId]);
+
+    const timeout = setTimeout(() => {
+      setSuccessMessage(null);
+    }, 2400);
+
+    return () => clearTimeout(timeout);
+  }, [successMessage]);
 
   async function refreshAll(instanceId: string | null = selectedCloneId) {
     setRefreshing(true);
     try {
-      const [nextHostApps, nextImportedApps, nextClones, nextDiagnostics] = await Promise.all([
-        DualAppEngine.listCloneableApps(),
-        DualAppEngine.listImportedApps(),
-        DualAppEngine.listClones(),
-        DualAppEngine.getDiagnostics(instanceId ?? null),
-      ]);
+      const [nextHostApps, nextImportedApps, nextClones, nextDiagnostics] =
+        await Promise.all([
+          DualAppEngine.listCloneableApps(),
+          DualAppEngine.listImportedApps(),
+          DualAppEngine.listClones(),
+          DualAppEngine.getDiagnostics(instanceId ?? null),
+        ]);
 
-      startTransition(() => {
-        setHostApps(nextHostApps);
-        setImportedApps(nextImportedApps);
-        setClones(nextClones);
-        setDiagnostics(nextDiagnostics);
-        if (instanceId && !nextClones.some(clone => clone.instanceId === instanceId)) {
-          setSelectedCloneId(null);
-        }
-      });
+      setHostApps(nextHostApps);
+      setImportedApps(nextImportedApps);
+      setClones(nextClones);
+      setDiagnostics(nextDiagnostics);
+
+      if (
+        instanceId &&
+        !nextClones.some(clone => clone.instanceId === instanceId)
+      ) {
+        setSelectedCloneId(null);
+      }
+
       setErrorMessage(null);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'Failed to refresh the engine state.');
+      setErrorMessage(error instanceof Error ? error.message : t.loadError);
     } finally {
       setRefreshing(false);
     }
   }
 
-  async function refreshDiagnostics(instanceId: string | null) {
-    try {
-      const nextDiagnostics = await DualAppEngine.getDiagnostics(instanceId);
-      setDiagnostics(nextDiagnostics);
-    } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'Failed to load diagnostics.');
-    }
+  function showSuccess(message: string) {
+    setSuccessMessage(message);
+    ToastAndroid.show(message, ToastAndroid.SHORT);
   }
 
   async function runAction(label: string, action: () => Promise<void>) {
@@ -135,63 +205,127 @@ function AndroidApp() {
       await action();
       setErrorMessage(null);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : `Action failed: ${label}`);
+      setErrorMessage(
+        error instanceof Error ? error.message : t.incompleteError(label),
+      );
     } finally {
       setBusyAction(null);
     }
   }
 
-  async function handleCreateCloneFromHost(packageName: string) {
-    await runAction(`clone:${packageName}`, async () => {
-      await DualAppEngine.createClone(packageName);
-      const latestClones = await DualAppEngine.listClones();
-      setClones(latestClones);
-      const newestClone = latestClones[0];
-      if (newestClone) {
-        setSelectedCloneId(newestClone.instanceId);
-      }
-      await refreshAll(newestClone?.instanceId ?? null);
-      startTransition(() => setActiveTab('clones'));
+  function buildSuggestedCloneName(sourceLabel: string, packageName: string) {
+    const nextOrdinal =
+      clones.filter(clone => clone.packageName === packageName).length + 1;
+
+    if (nextOrdinal <= 1) {
+      return sourceLabel;
+    }
+
+    return `${sourceLabel} ${nextOrdinal}`;
+  }
+
+  async function handleCreateClone(packageName: string, sourceLabel: string) {
+    setAddPickerVisible(false);
+    await runAction(`create:${packageName}`, async () => {
+      const clone = await DualAppEngine.createClone(
+        packageName,
+        buildSuggestedCloneName(sourceLabel, packageName),
+      );
+      setSelectedCloneId(clone.instanceId);
+      await refreshAll(clone.instanceId);
+      showSuccess(t.addSuccess);
     });
   }
 
-  async function handleImportApk() {
-    const trimmed = apkPath.trim();
-    if (!trimmed) {
-      setErrorMessage('Enter an absolute APK path or a directory containing split APK files.');
+  function openRenameModal(clone: CloneInstance) {
+    setCloneMenuDraft(null);
+    setSelectedCloneId(clone.instanceId);
+    setRenameDraft(clone);
+    setRenameName(clone.displayName);
+    setErrorMessage(null);
+  }
+
+  function openCloneMenu(clone: CloneInstance) {
+    setSelectedCloneId(clone.instanceId);
+    setCloneMenuDraft(clone);
+    setErrorMessage(null);
+  }
+
+  async function handleConfirmRename() {
+    if (!renameDraft) {
       return;
     }
 
-    await runAction('import-apk', async () => {
-      await DualAppEngine.importApk(trimmed);
-      setApkPath('');
-      await refreshAll();
-    });
-  }
-
-  async function handleCreateCloneFromImported(packageName: string) {
-    await runAction(`clone-imported:${packageName}`, async () => {
-      const clone = await DualAppEngine.createClone(packageName);
-      setSelectedCloneId(clone.instanceId);
-      await refreshAll(clone.instanceId);
-      startTransition(() => setActiveTab('clones'));
+    await runAction(`rename:${renameDraft.instanceId}`, async () => {
+      const updated = await DualAppEngine.renameClone(
+        renameDraft.instanceId,
+        renameName.trim() || renameDraft.displayName,
+      );
+      setSelectedCloneId(updated.instanceId);
+      setRenameDraft(null);
+      setRenameName('');
+      await refreshAll(updated.instanceId);
+      showSuccess(t.renameSuccess);
     });
   }
 
   async function handleLaunchClone(instanceId: string) {
     await runAction(`launch:${instanceId}`, async () => {
+      setSelectedCloneId(instanceId);
       await DualAppEngine.launchClone(instanceId);
       await refreshAll(instanceId);
     });
   }
 
+  function handleCleanCloneRequest(clone: CloneInstance) {
+    setCloneMenuDraft(null);
+    Alert.alert(t.cleanConfirmTitle, t.cleanConfirmMessage(clone.displayName), [
+      { text: t.cancel, style: 'cancel' },
+      {
+        text: t.cleanData,
+        style: 'destructive',
+        onPress: () => {
+          handleCleanClone(clone.instanceId);
+        },
+      },
+    ]);
+  }
+
+  function handleDeleteCloneRequest(clone: CloneInstance) {
+    setCloneMenuDraft(null);
+    Alert.alert(
+      t.deleteConfirmTitle,
+      t.deleteConfirmMessage(clone.displayName),
+      [
+        { text: t.cancel, style: 'cancel' },
+        {
+          text: t.delete,
+          style: 'destructive',
+          onPress: () => {
+            handleDeleteClone(clone.instanceId);
+          },
+        },
+      ],
+    );
+  }
+
   async function handleDeleteClone(instanceId: string) {
     await runAction(`delete:${instanceId}`, async () => {
       await DualAppEngine.deleteClone(instanceId);
-      if (selectedCloneId === instanceId) {
-        setSelectedCloneId(null);
-      }
-      await refreshAll(selectedCloneId === instanceId ? null : selectedCloneId);
+      const nextSelected =
+        selectedCloneId === instanceId ? null : selectedCloneId;
+      setSelectedCloneId(nextSelected);
+      await refreshAll(nextSelected);
+      showSuccess(t.deleteSuccess);
+    });
+  }
+
+  async function handleCleanClone(instanceId: string) {
+    await runAction(`clean:${instanceId}`, async () => {
+      const updated = await DualAppEngine.cleanCloneData(instanceId);
+      setSelectedCloneId(updated.instanceId);
+      await refreshAll(updated.instanceId);
+      showSuccess(t.cleanSuccess);
     });
   }
 
@@ -199,809 +333,1345 @@ function AndroidApp() {
     await runAction(`sync:${packageName}`, async () => {
       await DualAppEngine.syncHostUpdate(packageName);
       await refreshAll(selectedCloneId);
+      showSuccess(t.refreshSuccess);
     });
   }
 
+  async function handleSelectLanguage(nextLanguageCode: AppLanguageCode) {
+    setLanguagePickerVisible(false);
+    await runAction(`language:${nextLanguageCode}`, async () => {
+      const savedLanguageCode = normalizeAppLanguageCode(
+        await DualAppEngine.setAppLanguage(nextLanguageCode),
+      );
+      setLanguageCode(savedLanguageCode);
+      showSuccess(APP_STRINGS[savedLanguageCode].languageSuccess);
+    });
+  }
+
+  function openAddPicker() {
+    setAppSearchQuery('');
+    setAddPickerVisible(true);
+    setErrorMessage(null);
+  }
+
+  const cloneMenuSourceLabel = cloneMenuDraft
+    ? resolvePackageLabel(cloneMenuDraft.packageName, hostApps, importedApps)
+    : '';
+
+  const selectedClone = selectedCloneId
+    ? clones.find(clone => clone.instanceId === selectedCloneId)
+    : null;
+
   return (
     <SafeAreaView style={styles.root}>
-      <StatusBar barStyle="light-content" />
-      <View style={styles.hero}>
-        <View style={styles.heroTextWrap}>
-          <Text style={styles.heroKicker}>DualApp Lab</Text>
-          <Text style={styles.heroTitle}>Parallel app cloning with virtual users</Text>
-          <Text style={styles.heroSubtitle}>
-            Host apps are discovered from Android, imported sources stay persisted locally, and each
-            clone maps to a dedicated BlackBox user sandbox.
-          </Text>
-        </View>
-        <View style={styles.heroStats}>
-          <MetricCard label="Host apps" value={String(hostApps.length)} />
-          <MetricCard label="Imported" value={String(importedApps.length)} />
-          <MetricCard label="Clones" value={String(clones.length)} />
-        </View>
-      </View>
+      <StatusBar barStyle="light-content" backgroundColor={COLORS.header} />
 
-      <View style={styles.toolbar}>
-        <TextInput
-          autoCapitalize="none"
-          autoCorrect={false}
-          placeholder="Search label or package"
-          placeholderTextColor="#74879a"
-          style={styles.searchInput}
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-        />
+      <View style={styles.headerBar}>
+        <Text style={styles.headerTitle}>Clone App</Text>
         <Pressable
-          onPress={() => void refreshAll()}
-          style={({pressed}) => [styles.refreshButton, pressed && styles.pressed]}>
-          <Text style={styles.refreshButtonText}>{refreshing ? 'Refreshing...' : 'Refresh'}</Text>
+          onPress={() => setToolsVisible(true)}
+          disabled={busyAction !== null}
+          hitSlop={12}
+          style={({ pressed }) => [
+            styles.headerMenuButton,
+            pressed && !busyAction ? styles.headerMenuButtonPressed : null,
+          ]}
+        >
+          <Text style={styles.headerMenuText}>⋮</Text>
         </Pressable>
       </View>
 
-      <View style={styles.tabs}>
-        {(['apps', 'clones', 'details', 'diagnostics'] as const).map(tab => (
-          <Pressable
-            key={tab}
-            onPress={() => setActiveTab(tab)}
-            style={[
-              styles.tabButton,
-              activeTab === tab ? styles.tabButtonActive : null,
-            ]}>
-            <Text style={[styles.tabLabel, activeTab === tab ? styles.tabLabelActive : null]}>
-              {tab.toUpperCase()}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
+      <ScrollView
+        style={styles.scrollView}
+        contentContainerStyle={styles.launcherContent}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              refreshAll(selectedCloneId);
+            }}
+            tintColor={COLORS.text}
+            colors={[COLORS.accent]}
+            progressBackgroundColor={COLORS.surface}
+          />
+        }
+        showsVerticalScrollIndicator={false}
+      >
+        {successMessage ? (
+          <NoticeBanner kind="success" message={successMessage} />
+        ) : null}
+        {errorMessage ? (
+          <NoticeBanner kind="error" message={errorMessage} />
+        ) : null}
 
-      {errorMessage ? (
-        <View style={styles.errorBanner}>
-          <Text style={styles.errorBannerTitle}>Latest issue</Text>
-          <Text style={styles.errorBannerText}>{errorMessage}</Text>
+        <View style={styles.launcherGrid}>
+          <SecretZoneTile
+            label={t.menuTile}
+            tileStyle={launcherTileStyle}
+            onPress={() => setToolsVisible(true)}
+          />
+
+          {clones.map(clone => {
+            const busy =
+              busyAction === `launch:${clone.instanceId}` ||
+              busyAction === `clean:${clone.instanceId}` ||
+              busyAction === `delete:${clone.instanceId}` ||
+              busyAction === `rename:${clone.instanceId}`;
+
+            return (
+              <CloneTile
+                key={clone.instanceId}
+                clone={clone}
+                busy={busy}
+                tileStyle={launcherTileStyle}
+                onPress={() => {
+                  handleLaunchClone(clone.instanceId);
+                }}
+                onLongPress={() => openCloneMenu(clone)}
+              />
+            );
+          })}
+
+          <AddAppTile
+            label={t.addApp}
+            disabled={busyAction !== null}
+            tileStyle={launcherTileStyle}
+            onPress={openAddPicker}
+          />
         </View>
-      ) : null}
+      </ScrollView>
 
-      {activeTab === 'apps' ? (
-        <ScrollView
-          style={styles.content}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refreshAll()} />}>
-          <Panel title="Import APK or split bundle">
-            <Text style={styles.panelHint}>
-              Enter an absolute path to an APK file or a directory containing split APK files.
-            </Text>
-            <View style={styles.inlineRow}>
-              <TextInput
-                autoCapitalize="none"
-                autoCorrect={false}
-                placeholder="/storage/emulated/0/Download/app.apk"
-                placeholderTextColor="#74879a"
-                style={styles.pathInput}
-                value={apkPath}
-                onChangeText={setApkPath}
-              />
-              <ActionButton
-                label={busyAction === 'import-apk' ? 'Importing...' : 'Import APK'}
-                onPress={() => void handleImportApk()}
-                disabled={busyAction !== null}
-              />
-            </View>
-          </Panel>
-
-          <Panel title="Imported sources">
-            {filteredImportedApps.length === 0 ? (
-              <EmptyState body="Imported APK sources will stay here even before you create the first clone." />
-            ) : (
-              filteredImportedApps.map(app => (
-                <SourceCard
-                  key={`imported-${app.packageName}-${app.sourceRef}`}
-                  icon={app.icon}
-                  title={app.displayName}
-                  subtitle={app.packageName}
-                  badges={[
-                    app.sourceType.toUpperCase(),
-                    app.splitApk ? 'SPLIT' : 'SINGLE',
-                    `${app.cloneCount} clones`,
-                  ]}
-                  meta={[
-                    `Version ${app.versionName}`,
-                    `ABI ${app.abi}`,
-                    `Imported ${formatDateTime(app.importedAt)}`,
-                  ]}
-                  warning={app.compatibilityProfile.knownBroken ? app.compatibilityProfile.knownIssues[0] : undefined}
-                  primaryLabel="Create clone"
-                  onPrimaryPress={() => void handleCreateCloneFromImported(app.packageName)}
-                  secondaryLabel="Sync"
-                  onSecondaryPress={() => void handleSyncPackage(app.packageName)}
-                  busy={busyAction === `clone-imported:${app.packageName}` || busyAction === `sync:${app.packageName}`}
-                />
-              ))
-            )}
-          </Panel>
-
-          <Panel title="Installed host apps">
-            {filteredHostApps.length === 0 ? (
-              <EmptyState body="No launchable host apps matched the current search." />
-            ) : (
-              filteredHostApps.map(app => (
-                <SourceCard
-                  key={app.package}
-                  icon={app.icon}
-                  title={app.label}
-                  subtitle={app.package}
-                  badges={[
-                    app.sourceType.toUpperCase(),
-                    app.splitApk ? 'SPLIT' : 'SINGLE',
-                    `${app.managedCloneCount} managed`,
-                  ]}
-                  meta={[`Version ${app.version}`, `ABI ${app.abi}`]}
-                  warning={app.compatibilityProfile.knownBroken ? app.compatibilityProfile.knownIssues[0] : undefined}
-                  primaryLabel="Create clone"
-                  onPrimaryPress={() => void handleCreateCloneFromHost(app.package)}
-                  busy={busyAction === `clone:${app.package}`}
-                />
-              ))
-            )}
-          </Panel>
-        </ScrollView>
-      ) : null}
-
-      {activeTab === 'clones' ? (
-        <FlatList
-          style={styles.content}
-          contentContainerStyle={styles.listContent}
-          data={clones as CloneInstance[]}
-          keyExtractor={item => item.instanceId}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refreshAll()} />}
-          ListEmptyComponent={<EmptyState body="Create your first clone from the Apps tab." />}
-          renderItem={({item}) => (
-            <CloneCard
-              clone={item}
-              selected={selectedCloneId === item.instanceId}
-              busy={
-                busyAction === `launch:${item.instanceId}` || busyAction === `delete:${item.instanceId}`
-              }
-              onOpen={() => void handleLaunchClone(item.instanceId)}
-              onDetails={() => {
-                setSelectedCloneId(item.instanceId);
-                startTransition(() => setActiveTab('details'));
-              }}
-              onDelete={() => void handleDeleteClone(item.instanceId)}
-            />
-          )}
+      <SheetModal
+        visible={addPickerVisible}
+        onClose={() => setAddPickerVisible(false)}
+      >
+        <SheetHeader
+          title={t.addApp}
+          subtitle={t.addAppSubtitle}
+          onClose={() => setAddPickerVisible(false)}
         />
-      ) : null}
 
-      {activeTab === 'details' ? (
+        <View style={styles.searchShell}>
+          <Text style={styles.searchIcon}>⌕</Text>
+          <TextInput
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder={t.searchApps}
+            placeholderTextColor={COLORS.textMuted}
+            style={styles.searchInput}
+            value={appSearchQuery}
+            onChangeText={setAppSearchQuery}
+            selectionColor={COLORS.accent}
+          />
+        </View>
+
         <ScrollView
-          style={styles.content}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refreshAll(selectedCloneId)} />}>
-          {selectedClone ? (
-            <>
-              <Panel title="Selected clone">
-                <CloneHeader clone={selectedClone} />
-                <View style={styles.actionRow}>
-                  <ActionButton
-                    label={busyAction === `launch:${selectedClone.instanceId}` ? 'Launching...' : 'Open clone'}
-                    onPress={() => void handleLaunchClone(selectedClone.instanceId)}
-                    disabled={busyAction !== null}
-                  />
-                  <ActionButton
-                    label="Sync package"
-                    onPress={() => void handleSyncPackage(selectedClone.packageName)}
-                    disabled={busyAction !== null}
-                    subtle
-                  />
-                  <ActionButton
-                    label={busyAction === `delete:${selectedClone.instanceId}` ? 'Deleting...' : 'Delete'}
-                    onPress={() => void handleDeleteClone(selectedClone.instanceId)}
-                    disabled={busyAction !== null}
-                    danger
-                  />
-                </View>
-              </Panel>
-
-              <Panel title="Metadata">
-                <KeyValue label="Instance ID" value={selectedClone.instanceId} />
-                <KeyValue label="Package" value={selectedClone.packageName} />
-                <KeyValue label="Virtual user" value={String(selectedClone.virtualUserId)} />
-                <KeyValue label="Created" value={formatDateTime(selectedClone.createdAt)} />
-                <KeyValue label="Last launch" value={formatDateTime(selectedClone.lastLaunchAt)} />
-                <KeyValue label="Compat flags" value={joinFlags(selectedClone.compatFlags)} />
-              </Panel>
-
-              <Panel title="Compatibility profile">
-                <KeyValue
-                  label="Profile"
-                  value={selectedClone.compatibilityProfile.label}
-                />
-                <KeyValue
-                  label="Requires GMS"
-                  value={selectedClone.compatibilityProfile.requiresGms ? 'Yes' : 'No'}
-                />
-                <KeyValue
-                  label="Known broken"
-                  value={selectedClone.compatibilityProfile.knownBroken ? 'Yes' : 'No'}
-                />
-                {selectedClone.compatibilityProfile.knownIssues.map(issue => (
-                  <Text key={issue} style={styles.issueText}>
-                    {issue}
-                  </Text>
-                ))}
-              </Panel>
-            </>
+          style={styles.sheetScroll}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          <SectionLabel label={t.installedApps} />
+          {filteredHostApps.length === 0 ? (
+            <EmptyText>{t.noAppsFound}</EmptyText>
           ) : (
-            <EmptyState body="Pick a clone from the Clones tab to inspect instance-specific metadata and actions." />
+            filteredHostApps.map(app => (
+              <PickerRow
+                key={app.package}
+                icon={app.icon}
+                title={app.label}
+                subtitle={app.package}
+                note={
+                  app.managedCloneCount > 0
+                    ? t.addedCount(app.managedCloneCount)
+                    : t.tapToAdd
+                }
+                disabled={busyAction !== null}
+                busy={busyAction === `create:${app.package}`}
+                onPress={() => {
+                  handleCreateClone(app.package, app.label);
+                }}
+              />
+            ))
           )}
         </ScrollView>
-      ) : null}
+      </SheetModal>
 
-      {activeTab === 'diagnostics' ? (
-        <ScrollView
-          style={styles.content}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refreshAll(selectedCloneId)} />}>
-          {diagnostics ? (
-            <>
-              <Panel title="Hooks">
-                <KeyValue label="Engine ready" value={diagnostics.hooks.engineReady ? 'Yes' : 'No'} />
-                <KeyValue label="64-bit host" value={diagnostics.hooks.is64Bit ? 'Yes' : 'No'} />
-                <KeyValue label="Supports GMS" value={diagnostics.hooks.supportsGms ? 'Yes' : 'No'} />
-                <KeyValue
-                  label="Virtual users"
-                  value={diagnostics.hooks.registeredUsers.join(', ') || 'none'}
-                />
-              </Panel>
+      <SheetModal
+        visible={cloneMenuDraft !== null}
+        onClose={() => setCloneMenuDraft(null)}
+      >
+        {cloneMenuDraft ? (
+          <>
+            <SheetHeader
+              title={cloneMenuDraft.displayName}
+              subtitle={cloneMenuSourceLabel}
+              icon={cloneMenuDraft.icon}
+              onClose={() => setCloneMenuDraft(null)}
+            />
 
-              <Panel title="Storage">
-                <KeyValue label="Virtual root" value={diagnostics.storage.virtualRoot} />
-                <KeyValue label="External root" value={diagnostics.storage.externalRoot} />
-                <KeyValue label="Total space" value={formatBytes(diagnostics.storage.totalBytes)} />
-                <KeyValue label="Free space" value={formatBytes(diagnostics.storage.freeBytes)} />
-                <KeyValue label="Imported apps" value={String(diagnostics.storage.importedApps)} />
-                <KeyValue label="Clone count" value={String(diagnostics.storage.cloneCount)} />
-              </Panel>
-
-              <Panel title="Permissions">
-                {diagnostics.permissions.map(permission => (
-                  <KeyValue
-                    key={permission.name}
-                    label={`${permission.name} (${permission.kind})`}
-                    value={permission.granted ? 'Granted' : 'Missing'}
-                  />
-                ))}
-              </Panel>
-
-              <Panel title="Warnings">
-                {diagnostics.warnings.length > 0 ? (
-                  diagnostics.warnings.map(warning => (
-                    <Text key={warning} style={styles.issueText}>
-                      {warning}
-                    </Text>
-                  ))
-                ) : (
-                  <Text style={styles.emptyBody}>No current warnings reported by the wrapper.</Text>
+            <View style={styles.cloneInfoGrid}>
+              <InfoPill
+                label={t.data}
+                value={formatCloneStorage(cloneMenuDraft)}
+              />
+              <InfoPill
+                label={t.lastOpen}
+                value={formatTimestamp(
+                  cloneMenuDraft.lastLaunchAt,
+                  languageCode,
+                  t.never,
                 )}
-              </Panel>
-
-              <Panel title="Recent logs">
-                {diagnostics.recentLogs.length > 0 ? (
-                  diagnostics.recentLogs.map(logLine => (
-                    <Text key={logLine} style={styles.logLine}>
-                      {logLine}
-                    </Text>
-                  ))
-                ) : (
-                  <Text style={styles.emptyBody}>The in-app log buffer is empty.</Text>
-                )}
-              </Panel>
-            </>
-          ) : (
-            <View style={styles.loadingBlock}>
-              <ActivityIndicator color="#1e88e5" size="large" />
+              />
             </View>
-          )}
+
+            <MenuActionRow
+              label={t.open}
+              hint={cloneMenuDraft.readinessLabel}
+              onPress={() => {
+                setCloneMenuDraft(null);
+                handleLaunchClone(cloneMenuDraft.instanceId);
+              }}
+            />
+            <MenuActionRow
+              label={t.rename}
+              hint={t.renameHint}
+              onPress={() => openRenameModal(cloneMenuDraft)}
+            />
+            <MenuActionRow
+              label={t.refreshSource}
+              hint={t.refreshSourceHint}
+              onPress={() => {
+                setCloneMenuDraft(null);
+                handleSyncPackage(cloneMenuDraft.packageName);
+              }}
+            />
+            <MenuActionRow
+              label={t.clearData}
+              hint={t.clearDataHint}
+              onPress={() => handleCleanCloneRequest(cloneMenuDraft)}
+            />
+            <MenuActionRow
+              label={t.remove}
+              hint={t.removeHint}
+              danger
+              onPress={() => handleDeleteCloneRequest(cloneMenuDraft)}
+            />
+          </>
+        ) : null}
+      </SheetModal>
+
+      <SheetModal visible={toolsVisible} onClose={() => setToolsVisible(false)}>
+        <SheetHeader
+          title={t.settings}
+          subtitle={t.settingsSubtitle}
+          onClose={() => setToolsVisible(false)}
+        />
+
+        <MenuActionRow
+          label={refreshing ? t.refreshing : t.refresh}
+          hint={t.refreshHint}
+          disabled={refreshing || busyAction !== null}
+          onPress={() => {
+            refreshAll(selectedCloneId);
+          }}
+        />
+        <MenuActionRow
+          label={t.language}
+          hint={`${currentLanguage.label} - ${currentLanguage.nativeName}`}
+          disabled={busyAction !== null}
+          onPress={() => {
+            setToolsVisible(false);
+            setLanguagePickerVisible(true);
+          }}
+        />
+        {selectedClone ? (
+          <MenuActionRow
+            label={t.refreshSelectedApp}
+            hint={selectedClone.displayName}
+            disabled={busyAction !== null}
+            onPress={() => {
+              handleSyncPackage(selectedClone.packageName);
+            }}
+          />
+        ) : null}
+
+        <View style={styles.statusPanel}>
+          <InfoPill label={t.apps} value={String(clones.length)} />
+          <InfoPill
+            label={t.storage}
+            value={
+              diagnostics ? formatBytes(diagnostics.storage.freeBytes) : '...'
+            }
+          />
+          <InfoPill
+            label={t.engine}
+            value={diagnostics?.hooks.engineReady ? t.ready : t.check}
+          />
+        </View>
+      </SheetModal>
+
+      <SheetModal
+        visible={languagePickerVisible}
+        onClose={() => setLanguagePickerVisible(false)}
+      >
+        <SheetHeader
+          title={t.languageTitle}
+          subtitle={t.languageSubtitle}
+          onClose={() => setLanguagePickerVisible(false)}
+        />
+
+        <ScrollView
+          style={styles.sheetScroll}
+          showsVerticalScrollIndicator={false}
+        >
+          <SectionLabel label={t.selectLanguage} />
+          {APP_LANGUAGE_OPTIONS.map(option => (
+            <MenuActionRow
+              key={option.code}
+              label={option.label}
+              hint={
+                option.code === languageCode
+                  ? `${option.nativeName} - ${t.currentLanguage}`
+                  : option.nativeName
+              }
+              disabled={busyAction !== null}
+              onPress={() => {
+                handleSelectLanguage(option.code);
+              }}
+            />
+          ))}
         </ScrollView>
-      ) : null}
+      </SheetModal>
+
+      <NameModal
+        visible={renameDraft !== null}
+        title={t.renameTitle}
+        subtitle={renameDraft ? renameDraft.packageName : ''}
+        value={renameName}
+        placeholder={renameDraft?.displayName ?? ''}
+        cancelLabel={t.cancel}
+        submitLabel={busyAction?.startsWith('rename:') ? t.saving : t.save}
+        disabled={busyAction !== null}
+        onChangeText={setRenameName}
+        onCancel={() => {
+          if (busyAction === null) {
+            setRenameDraft(null);
+            setRenameName('');
+          }
+        }}
+        onSubmit={() => {
+          handleConfirmRename();
+        }}
+      />
     </SafeAreaView>
   );
 }
 
-function MetricCard({label, value}: {label: string; value: string}) {
+function resolvePackageLabel(
+  packageName: string,
+  hostApps: ReadonlyArray<HostApp>,
+  importedApps: ReadonlyArray<ImportedApp>,
+) {
   return (
-    <View style={styles.metricCard}>
-      <Text style={styles.metricValue}>{value}</Text>
-      <Text style={styles.metricLabel}>{label}</Text>
-    </View>
+    importedApps.find(app => app.packageName === packageName)?.displayName ??
+    hostApps.find(app => app.package === packageName)?.label ??
+    packageName
   );
 }
 
-function Panel({title, children}: {title: string; children: ReactNode}) {
-  return (
-    <View style={styles.panel}>
-      <Text style={styles.panelTitle}>{title}</Text>
-      {children}
-    </View>
+function formatTimestamp(
+  value: number | null,
+  languageCode: AppLanguageCode,
+  neverLabel: string,
+) {
+  if (!value) {
+    return neverLabel;
+  }
+
+  return new Date(value).toLocaleDateString(
+    resolveAppLanguageOption(languageCode).locale,
+    {
+      day: '2-digit',
+      month: '2-digit',
+    },
   );
 }
 
-function SourceCard({
-  icon,
-  title,
-  subtitle,
-  badges,
-  meta,
-  warning,
-  primaryLabel,
-  onPrimaryPress,
-  secondaryLabel,
-  onSecondaryPress,
-  busy,
-}: {
-  icon: string;
-  title: string;
-  subtitle: string;
-  badges: string[];
-  meta: string[];
-  warning?: string;
-  primaryLabel: string;
-  onPrimaryPress: () => void;
-  secondaryLabel?: string;
-  onSecondaryPress?: () => void;
-  busy?: boolean;
-}) {
-  return (
-    <View style={styles.card}>
-      <View style={styles.cardHeader}>
-        <Image source={{uri: icon}} style={styles.icon} />
-        <View style={styles.cardHeaderText}>
-          <Text style={styles.cardTitle}>{title}</Text>
-          <Text style={styles.cardSubtitle}>{subtitle}</Text>
-        </View>
-      </View>
+function formatCloneStorage(clone: CloneInstance) {
+  if (clone.storageBytes <= 0) {
+    return '0 B';
+  }
 
-      <View style={styles.badgeRow}>
-        {badges.map(badge => (
-          <View key={badge} style={styles.badge}>
-            <Text style={styles.badgeText}>{badge}</Text>
-          </View>
-        ))}
-      </View>
-
-      {meta.map(line => (
-        <Text key={line} style={styles.metaLine}>
-          {line}
-        </Text>
-      ))}
-
-      {warning ? <Text style={styles.warningText}>{warning}</Text> : null}
-
-      <View style={styles.actionRow}>
-        <ActionButton label={busy ? 'Working...' : primaryLabel} onPress={onPrimaryPress} disabled={busy} />
-        {secondaryLabel && onSecondaryPress ? (
-          <ActionButton label={secondaryLabel} onPress={onSecondaryPress} subtle disabled={busy} />
-        ) : null}
-      </View>
-    </View>
-  );
+  return formatBytes(clone.storageBytes);
 }
 
-function CloneCard({
-  clone,
-  selected,
-  busy,
-  onOpen,
-  onDetails,
-  onDelete,
-}: {
-  clone: CloneInstance;
-  selected: boolean;
-  busy: boolean;
-  onOpen: () => void;
-  onDetails: () => void;
-  onDelete: () => void;
-}) {
-  return (
-    <View style={[styles.card, selected ? styles.cardSelected : null]}>
-      <CloneHeader clone={clone} />
-      <KeyValue label="State" value={clone.state} />
-      <KeyValue label="Compat flags" value={joinFlags(clone.compatFlags)} />
-      <View style={styles.actionRow}>
-        <ActionButton label={busy ? 'Working...' : 'Open'} onPress={onOpen} disabled={busy} />
-        <ActionButton label="Details" onPress={onDetails} subtle disabled={busy} />
-        <ActionButton label="Delete" onPress={onDelete} danger disabled={busy} />
-      </View>
-    </View>
-  );
+function readinessDotStyle(readinessState: string) {
+  switch (readinessState) {
+    case 'not_initialized':
+    case 'initializing':
+      return styles.tileDotPending;
+    case 'limited_compatibility':
+    case 'attention':
+      return styles.tileDotWarning;
+    default:
+      return styles.tileDotReady;
+  }
 }
 
-function CloneHeader({clone}: {clone: CloneInstance}) {
-  return (
-    <View style={styles.cardHeader}>
-      <Image source={{uri: clone.icon}} style={styles.icon} />
-      <View style={styles.cardHeaderText}>
-        <Text style={styles.cardTitle}>{clone.displayName}</Text>
-        <Text style={styles.cardSubtitle}>
-          {clone.packageName} · user {clone.virtualUserId}
-        </Text>
-      </View>
-    </View>
-  );
-}
-
-function ActionButton({
+function SecretZoneTile({
   label,
+  tileStyle,
   onPress,
-  disabled,
-  subtle,
-  danger,
 }: {
   label: string;
+  tileStyle: StyleProp<ViewStyle>;
   onPress: () => void;
-  disabled?: boolean;
-  subtle?: boolean;
-  danger?: boolean;
 }) {
   return (
     <Pressable
-      disabled={disabled}
       onPress={onPress}
-      style={({pressed}) => [
-        styles.actionButton,
-        subtle ? styles.actionButtonSubtle : null,
-        danger ? styles.actionButtonDanger : null,
-        disabled ? styles.actionButtonDisabled : null,
-        pressed && !disabled ? styles.pressed : null,
-      ]}>
-      <Text
-        style={[
-          styles.actionButtonLabel,
-          subtle ? styles.actionButtonLabelSubtle : null,
-          danger ? styles.actionButtonLabelDanger : null,
-        ]}>
+      style={({ pressed }) => [
+        styles.launcherTile,
+        tileStyle,
+        pressed ? styles.tilePressed : null,
+      ]}
+    >
+      <View style={styles.secretIconWrap}>
+        <View style={styles.secretShield}>
+          <View style={styles.secretKeyhole} />
+        </View>
+      </View>
+      <Text style={styles.tileLabel} numberOfLines={1}>
         {label}
       </Text>
     </Pressable>
   );
 }
 
-function KeyValue({label, value}: {label: string; value: string}) {
+function CloneTile({
+  clone,
+  busy,
+  tileStyle,
+  onPress,
+  onLongPress,
+}: {
+  clone: CloneInstance;
+  busy: boolean;
+  tileStyle: StyleProp<ViewStyle>;
+  onPress: () => void;
+  onLongPress: () => void;
+}) {
   return (
-    <View style={styles.keyValueRow}>
-      <Text style={styles.keyValueLabel}>{label}</Text>
-      <Text style={styles.keyValueValue}>{value}</Text>
+    <Pressable
+      onPress={onPress}
+      onLongPress={onLongPress}
+      delayLongPress={220}
+      disabled={busy}
+      style={({ pressed }) => [
+        styles.launcherTile,
+        tileStyle,
+        busy ? styles.tileDisabled : null,
+        pressed && !busy ? styles.tilePressed : null,
+      ]}
+    >
+      <View style={styles.appIconSlot}>
+        <AppIcon uri={clone.icon} size={48} radius={14} />
+        <View
+          style={[styles.tileDot, readinessDotStyle(clone.readinessState)]}
+        />
+        {busy ? (
+          <View style={styles.tileBusyOverlay}>
+            <ActivityIndicator color={COLORS.text} />
+          </View>
+        ) : null}
+      </View>
+      <Text style={styles.tileLabel} numberOfLines={1}>
+        {clone.displayName}
+      </Text>
+    </Pressable>
+  );
+}
+
+function AddAppTile({
+  label,
+  disabled,
+  tileStyle,
+  onPress,
+}: {
+  label: string;
+  disabled: boolean;
+  tileStyle: StyleProp<ViewStyle>;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      style={({ pressed }) => [
+        styles.launcherTile,
+        tileStyle,
+        disabled ? styles.tileDisabled : null,
+        pressed && !disabled ? styles.tilePressed : null,
+      ]}
+    >
+      <View style={styles.addIcon}>
+        <Text style={styles.addIconText}>+</Text>
+      </View>
+      <Text style={styles.tileLabel} numberOfLines={1}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function AppIcon({
+  uri,
+  size,
+  radius,
+}: {
+  uri: string;
+  size: number;
+  radius: number;
+}) {
+  if (!uri) {
+    return (
+      <View
+        style={[
+          styles.fallbackIcon,
+          { width: size, height: size, borderRadius: radius },
+        ]}
+      >
+        <Text style={styles.fallbackIconText}>A</Text>
+      </View>
+    );
+  }
+
+  return (
+    <Image
+      source={{ uri }}
+      style={{ width: size, height: size, borderRadius: radius }}
+    />
+  );
+}
+
+function NoticeBanner({
+  kind,
+  message,
+}: {
+  kind: 'success' | 'error';
+  message: string;
+}) {
+  return (
+    <View
+      style={[
+        styles.noticeBanner,
+        kind === 'success' ? styles.noticeSuccess : styles.noticeError,
+      ]}
+    >
+      <Text
+        style={[
+          styles.noticeText,
+          kind === 'success'
+            ? styles.noticeTextSuccess
+            : styles.noticeTextError,
+        ]}
+      >
+        {message}
+      </Text>
     </View>
   );
 }
 
-function EmptyState({body}: {body: string}) {
+function SheetModal({
+  visible,
+  onClose,
+  children,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
   return (
-    <View style={styles.emptyState}>
-      <Text style={styles.emptyBody}>{body}</Text>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onClose}
+    >
+      <View style={styles.sheetBackdrop}>
+        <Pressable style={styles.sheetDismissArea} onPress={onClose} />
+        <View style={styles.sheetCard}>{children}</View>
+      </View>
+    </Modal>
+  );
+}
+
+function SheetHeader({
+  title,
+  subtitle,
+  icon,
+  onClose,
+}: {
+  title: string;
+  subtitle: string;
+  icon?: string;
+  onClose: () => void;
+}) {
+  return (
+    <View style={styles.sheetHeader}>
+      {icon ? <AppIcon uri={icon} size={48} radius={14} /> : null}
+      <View style={styles.sheetHeaderText}>
+        <Text style={styles.sheetTitle} numberOfLines={1}>
+          {title}
+        </Text>
+        <Text style={styles.sheetSubtitle} numberOfLines={1}>
+          {subtitle}
+        </Text>
+      </View>
+      <Pressable
+        onPress={onClose}
+        hitSlop={10}
+        style={({ pressed }) => [
+          styles.closeButton,
+          pressed ? styles.closeButtonPressed : null,
+        ]}
+      >
+        <Text style={styles.closeButtonText}>×</Text>
+      </Pressable>
     </View>
   );
 }
+
+function SectionLabel({ label }: { label: string }) {
+  return <Text style={styles.sectionLabel}>{label}</Text>;
+}
+
+function EmptyText({ children }: { children: ReactNode }) {
+  return <Text style={styles.emptyText}>{children}</Text>;
+}
+
+function PickerRow({
+  icon,
+  title,
+  subtitle,
+  note,
+  disabled,
+  busy,
+  onPress,
+}: {
+  icon: string;
+  title: string;
+  subtitle: string;
+  note: string;
+  disabled: boolean;
+  busy: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      style={({ pressed }) => [
+        styles.pickerRow,
+        disabled ? styles.rowDisabled : null,
+        pressed && !disabled ? styles.rowPressed : null,
+      ]}
+    >
+      <AppIcon uri={icon} size={48} radius={14} />
+      <View style={styles.pickerTextWrap}>
+        <Text style={styles.pickerTitle} numberOfLines={1}>
+          {title}
+        </Text>
+        <Text style={styles.pickerSubtitle} numberOfLines={1}>
+          {subtitle}
+        </Text>
+      </View>
+      <View style={styles.pickerAction}>
+        {busy ? (
+          <ActivityIndicator color={COLORS.text} size="small" />
+        ) : (
+          <Text style={styles.pickerActionText}>{note}</Text>
+        )}
+      </View>
+    </Pressable>
+  );
+}
+
+function MenuActionRow({
+  label,
+  hint,
+  onPress,
+  disabled,
+  danger,
+}: {
+  label: string;
+  hint: string;
+  onPress: () => void;
+  disabled?: boolean;
+  danger?: boolean;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      style={({ pressed }) => [
+        styles.menuRow,
+        danger ? styles.menuRowDanger : null,
+        disabled ? styles.rowDisabled : null,
+        pressed && !disabled ? styles.rowPressed : null,
+      ]}
+    >
+      <View style={styles.menuTextWrap}>
+        <Text
+          style={[styles.menuTitle, danger ? styles.menuTitleDanger : null]}
+          numberOfLines={1}
+        >
+          {label}
+        </Text>
+        <Text style={styles.menuHint} numberOfLines={1}>
+          {hint}
+        </Text>
+      </View>
+      <Text style={[styles.menuArrow, danger ? styles.menuTitleDanger : null]}>
+        ›
+      </Text>
+    </Pressable>
+  );
+}
+
+function InfoPill({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.infoPill}>
+      <Text style={styles.infoValue} numberOfLines={1}>
+        {value}
+      </Text>
+      <Text style={styles.infoLabel} numberOfLines={1}>
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+function DialogButton({
+  label,
+  onPress,
+  disabled,
+  subtle,
+}: {
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  subtle?: boolean;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      style={({ pressed }) => [
+        styles.dialogButton,
+        subtle ? styles.dialogButtonSubtle : styles.dialogButtonPrimary,
+        disabled ? styles.rowDisabled : null,
+        pressed && !disabled ? styles.dialogButtonPressed : null,
+      ]}
+    >
+      <Text
+        style={[
+          styles.dialogButtonText,
+          subtle ? styles.dialogButtonTextSubtle : styles.dialogButtonTextMain,
+        ]}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function NameModal({
+  visible,
+  title,
+  subtitle,
+  value,
+  placeholder,
+  cancelLabel,
+  submitLabel,
+  disabled,
+  onChangeText,
+  onCancel,
+  onSubmit,
+}: {
+  visible: boolean;
+  title: string;
+  subtitle: string;
+  value: string;
+  placeholder: string;
+  cancelLabel: string;
+  submitLabel: string;
+  disabled: boolean;
+  onChangeText: (value: string) => void;
+  onCancel: () => void;
+  onSubmit: () => void;
+}) {
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onCancel}
+    >
+      <View style={styles.dialogBackdrop}>
+        <View style={styles.dialogCard}>
+          <Text style={styles.dialogTitle}>{title}</Text>
+          <Text style={styles.dialogSubtitle} numberOfLines={1}>
+            {subtitle}
+          </Text>
+          <TextInput
+            autoCorrect={false}
+            maxLength={40}
+            placeholder={placeholder}
+            placeholderTextColor={COLORS.textMuted}
+            style={styles.dialogInput}
+            value={value}
+            onChangeText={onChangeText}
+            selectionColor={COLORS.accent}
+          />
+          <View style={styles.dialogActions}>
+            <DialogButton
+              label={cancelLabel}
+              onPress={onCancel}
+              disabled={disabled}
+              subtle
+            />
+            <DialogButton
+              label={submitLabel}
+              onPress={onSubmit}
+              disabled={disabled}
+            />
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const shadow = {
+  shadowColor: '#000000',
+  shadowOffset: { width: 0, height: 12 },
+  shadowOpacity: 0.25,
+  shadowRadius: 20,
+  elevation: 7,
+};
+
+const tileBase: StyleProp<ViewStyle> = {
+  borderRadius: 12,
+  backgroundColor: COLORS.surface,
+  alignItems: 'center',
+  justifyContent: 'center',
+  paddingHorizontal: 8,
+  paddingTop: 12,
+  paddingBottom: 10,
+  gap: 8,
+  ...shadow,
+};
 
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#08111d',
+    backgroundColor: COLORS.background,
+  },
+  scrollView: {
+    flex: 1,
   },
   unsupportedRoot: {
     flex: 1,
     justifyContent: 'center',
-    padding: 24,
-    backgroundColor: '#08111d',
+    paddingHorizontal: 26,
+    backgroundColor: COLORS.background,
   },
   unsupportedTitle: {
-    color: '#f4f9ff',
-    fontSize: 28,
-    fontWeight: '700',
-    marginBottom: 12,
+    fontSize: 34,
+    lineHeight: 40,
+    fontWeight: '800',
+    color: COLORS.text,
   },
   unsupportedBody: {
-    color: '#9db0c5',
+    marginTop: 10,
     fontSize: 16,
-    lineHeight: 24,
+    lineHeight: 23,
+    color: COLORS.textSoft,
   },
-  hero: {
-    paddingHorizontal: 18,
-    paddingTop: 14,
+  headerBar: {
+    minHeight: 92,
+    paddingHorizontal: 24,
+    paddingTop: 18,
     paddingBottom: 18,
-    backgroundColor: '#0e1b2f',
-  },
-  heroTextWrap: {
-    marginBottom: 16,
-  },
-  heroKicker: {
-    color: '#56c0ff',
-    fontSize: 13,
-    fontWeight: '700',
-    letterSpacing: 1.2,
-    marginBottom: 8,
-  },
-  heroTitle: {
-    color: '#f7fbff',
-    fontSize: 28,
-    fontWeight: '800',
-    marginBottom: 8,
-  },
-  heroSubtitle: {
-    color: '#a7bdd3',
-    fontSize: 15,
-    lineHeight: 22,
-  },
-  heroStats: {
+    backgroundColor: COLORS.header,
+    borderBottomWidth: 1,
+    borderBottomColor: '#171717',
     flexDirection: 'row',
-    gap: 10,
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
   },
-  metricCard: {
-    flex: 1,
-    backgroundColor: '#12233c',
+  headerTitle: {
+    fontSize: 32,
+    lineHeight: 38,
+    color: COLORS.text,
+    fontWeight: '800',
+    letterSpacing: 0,
+  },
+  headerMenuButton: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 22,
+  },
+  headerMenuButtonPressed: {
+    backgroundColor: COLORS.surfacePressed,
+  },
+  headerMenuText: {
+    color: COLORS.text,
+    fontSize: 38,
+    lineHeight: 40,
+    fontWeight: '800',
+    marginTop: -3,
+  },
+  launcherContent: {
+    minHeight: '100%',
+    paddingHorizontal: LAUNCHER_HORIZONTAL_PADDING,
+    paddingTop: 24,
+    paddingBottom: 48,
+    backgroundColor: COLORS.background,
+    gap: 14,
+  },
+  launcherGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: LAUNCHER_COLUMN_GAP,
+    rowGap: 18,
+    alignItems: 'flex-start',
+  },
+  launcherTile: tileBase,
+  tilePressed: {
+    backgroundColor: COLORS.surfacePressed,
+    transform: [{ scale: 0.97 }],
+  },
+  tileDisabled: {
+    opacity: 0.55,
+  },
+  secretIconWrap: {
+    height: 50,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secretShield: {
+    width: 48,
+    height: 48,
+    borderTopLeftRadius: 15,
+    borderTopRightRadius: 15,
+    borderBottomLeftRadius: 23,
+    borderBottomRightRadius: 23,
+    backgroundColor: COLORS.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    transform: [{ scaleX: 0.9 }],
+  },
+  secretKeyhole: {
+    width: 10,
+    height: 23,
+    borderRadius: 8,
+    backgroundColor: COLORS.background,
+  },
+  appIconSlot: {
+    width: 54,
+    height: 50,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tileDot: {
+    position: 'absolute',
+    right: 1,
+    bottom: 2,
+    width: 13,
+    height: 13,
+    borderRadius: 7,
+    borderWidth: 2,
+    borderColor: COLORS.surface,
+  },
+  tileDotReady: {
+    backgroundColor: COLORS.success,
+  },
+  tileDotPending: {
+    backgroundColor: COLORS.warning,
+  },
+  tileDotWarning: {
+    backgroundColor: COLORS.danger,
+  },
+  tileBusyOverlay: {
+    position: 'absolute',
+    inset: 0,
     borderRadius: 18,
-    paddingVertical: 14,
-    paddingHorizontal: 12,
+    backgroundColor: 'rgba(0, 0, 0, 0.44)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  metricValue: {
-    color: '#ffffff',
-    fontSize: 22,
+  tileLabel: {
+    alignSelf: 'stretch',
+    color: COLORS.textSoft,
+    fontSize: 16,
+    lineHeight: 20,
+    textAlign: 'center',
+    fontWeight: '400',
+    letterSpacing: 0,
+  },
+  addIcon: {
+    width: 50,
+    height: 50,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addIconText: {
+    color: COLORS.text,
+    fontSize: 52,
+    lineHeight: 52,
+    fontWeight: '200',
+    marginTop: -5,
+  },
+  fallbackIcon: {
+    backgroundColor: COLORS.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fallbackIconText: {
+    color: COLORS.text,
+    fontSize: 20,
+    lineHeight: 24,
     fontWeight: '800',
   },
-  metricLabel: {
-    color: '#86a0bb',
-    fontSize: 12,
-    marginTop: 6,
+  noticeBanner: {
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderWidth: 1,
   },
-  toolbar: {
+  noticeSuccess: {
+    backgroundColor: '#152719',
+    borderColor: '#24462c',
+  },
+  noticeError: {
+    backgroundColor: '#301716',
+    borderColor: '#572522',
+  },
+  noticeText: {
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '700',
+  },
+  noticeTextSuccess: {
+    color: COLORS.success,
+  },
+  noticeTextError: {
+    color: '#ff918b',
+  },
+  sheetBackdrop: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: COLORS.overlay,
+  },
+  sheetDismissArea: {
+    flex: 1,
+  },
+  sheetCard: {
+    maxHeight: '88%',
+    backgroundColor: '#181818',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 18,
+    paddingTop: 18,
+    paddingBottom: 28,
+    gap: 14,
+    borderTopWidth: 1,
+    borderColor: COLORS.borderStrong,
+  },
+  sheetHeader: {
+    minHeight: 54,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  sheetHeaderText: {
+    flex: 1,
+    gap: 2,
+  },
+  sheetTitle: {
+    fontSize: 25,
+    lineHeight: 31,
+    color: COLORS.text,
+    fontWeight: '800',
+    letterSpacing: 0,
+  },
+  sheetSubtitle: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: COLORS.textMuted,
+  },
+  closeButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: COLORS.surface,
+  },
+  closeButtonPressed: {
+    backgroundColor: COLORS.surfacePressed,
+  },
+  closeButtonText: {
+    color: COLORS.text,
+    fontSize: 27,
+    lineHeight: 29,
+    fontWeight: '300',
+    marginTop: -2,
+  },
+  searchShell: {
+    minHeight: 52,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    backgroundColor: '#08111d',
+  },
+  searchIcon: {
+    color: COLORS.textMuted,
+    fontSize: 19,
+    lineHeight: 19,
   },
   searchInput: {
     flex: 1,
-    backgroundColor: '#102036',
-    borderRadius: 16,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    color: '#eef6ff',
-  },
-  refreshButton: {
-    backgroundColor: '#1e88e5',
-    borderRadius: 14,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-  },
-  refreshButtonText: {
-    color: '#ffffff',
-    fontWeight: '700',
-  },
-  tabs: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: 18,
-    paddingBottom: 12,
-  },
-  tabButton: {
-    flex: 1,
-    borderRadius: 14,
-    paddingVertical: 12,
-    alignItems: 'center',
-    backgroundColor: '#102036',
-  },
-  tabButtonActive: {
-    backgroundColor: '#d9f2ff',
-  },
-  tabLabel: {
-    color: '#a7bdd3',
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  tabLabelActive: {
-    color: '#123047',
-  },
-  errorBanner: {
-    marginHorizontal: 18,
-    marginBottom: 12,
-    borderRadius: 18,
-    backgroundColor: '#38181e',
-    padding: 14,
-  },
-  errorBannerTitle: {
-    color: '#ffb8c4',
-    fontSize: 12,
-    fontWeight: '800',
-    marginBottom: 6,
-    textTransform: 'uppercase',
-  },
-  errorBannerText: {
-    color: '#ffd8de',
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  content: {
-    flex: 1,
-  },
-  listContent: {
-    paddingHorizontal: 18,
-    paddingBottom: 28,
-    gap: 12,
-  },
-  panel: {
-    marginHorizontal: 18,
-    marginBottom: 14,
-    borderRadius: 22,
-    backgroundColor: '#102036',
-    padding: 16,
-  },
-  panelTitle: {
-    color: '#f7fbff',
-    fontSize: 18,
-    fontWeight: '700',
-    marginBottom: 12,
-  },
-  panelHint: {
-    color: '#9db0c5',
-    fontSize: 14,
-    lineHeight: 20,
-    marginBottom: 12,
-  },
-  inlineRow: {
-    flexDirection: 'row',
-    gap: 10,
-    alignItems: 'center',
-  },
-  pathInput: {
-    flex: 1,
-    backgroundColor: '#0c1728',
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    color: '#eef6ff',
-  },
-  card: {
-    borderRadius: 18,
-    backgroundColor: '#0c1728',
-    padding: 14,
-    marginBottom: 12,
-  },
-  cardSelected: {
-    borderWidth: 1,
-    borderColor: '#56c0ff',
-  },
-  cardHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  cardHeaderText: {
-    flex: 1,
-  },
-  icon: {
-    width: 48,
-    height: 48,
-    borderRadius: 12,
-    marginRight: 12,
-    backgroundColor: '#19314d',
-  },
-  cardTitle: {
-    color: '#f7fbff',
+    color: COLORS.text,
     fontSize: 16,
-    fontWeight: '700',
-    marginBottom: 4,
+    lineHeight: 21,
+    paddingVertical: 12,
   },
-  cardSubtitle: {
-    color: '#9db0c5',
-    fontSize: 13,
+  sheetScroll: {
+    maxHeight: 470,
   },
-  badgeRow: {
+  sectionLabel: {
+    marginTop: 8,
+    marginBottom: 8,
+    color: COLORS.textMuted,
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    letterSpacing: 0,
+  },
+  emptyText: {
+    color: COLORS.textMuted,
+    fontSize: 14,
+    lineHeight: 20,
+    paddingVertical: 12,
+  },
+  pickerRow: {
+    minHeight: 72,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
+    alignItems: 'center',
+    gap: 12,
     marginBottom: 10,
   },
-  badge: {
-    borderRadius: 999,
-    backgroundColor: '#153559',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+  pickerTextWrap: {
+    flex: 1,
+    gap: 3,
   },
-  badgeText: {
-    color: '#d9f2ff',
-    fontSize: 11,
+  pickerTitle: {
+    color: COLORS.text,
+    fontSize: 16,
+    lineHeight: 20,
     fontWeight: '700',
   },
-  metaLine: {
-    color: '#c0d0e0',
-    fontSize: 13,
-    marginBottom: 4,
+  pickerSubtitle: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+    lineHeight: 16,
   },
-  warningText: {
-    color: '#ffc857',
+  pickerAction: {
+    minWidth: 72,
+    minHeight: 34,
+    borderRadius: 17,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: COLORS.surfaceRaised,
+  },
+  pickerActionText: {
+    color: COLORS.textSoft,
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '700',
+  },
+  rowPressed: {
+    backgroundColor: COLORS.surfacePressed,
+  },
+  rowDisabled: {
+    opacity: 0.55,
+  },
+  cloneInfoGrid: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  statusPanel: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  infoPill: {
+    flex: 1,
+    minHeight: 74,
+    borderRadius: 10,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    justifyContent: 'center',
+    gap: 4,
+  },
+  infoValue: {
+    color: COLORS.text,
+    fontSize: 16,
+    lineHeight: 20,
+    fontWeight: '800',
+  },
+  infoLabel: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '600',
+  },
+  menuRow: {
+    minHeight: 70,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  menuRowDanger: {
+    backgroundColor: '#2a1716',
+    borderColor: '#4b2522',
+  },
+  menuTextWrap: {
+    flex: 1,
+    gap: 4,
+  },
+  menuTitle: {
+    color: COLORS.text,
+    fontSize: 16,
+    lineHeight: 20,
+    fontWeight: '800',
+  },
+  menuTitleDanger: {
+    color: '#ff918b',
+  },
+  menuHint: {
+    color: COLORS.textMuted,
     fontSize: 13,
     lineHeight: 18,
-    marginTop: 8,
   },
-  actionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    marginTop: 14,
+  menuArrow: {
+    color: COLORS.textMuted,
+    fontSize: 26,
+    lineHeight: 26,
+    fontWeight: '300',
   },
-  actionButton: {
-    borderRadius: 12,
-    backgroundColor: '#1e88e5',
-    paddingHorizontal: 14,
-    paddingVertical: 11,
+  dialogBackdrop: {
+    flex: 1,
+    backgroundColor: COLORS.overlay,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 18,
   },
-  actionButtonSubtle: {
-    backgroundColor: '#153559',
+  dialogCard: {
+    width: '100%',
+    borderRadius: 18,
+    backgroundColor: '#181818',
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+    paddingHorizontal: 18,
+    paddingVertical: 18,
+    gap: 12,
   },
-  actionButtonDanger: {
-    backgroundColor: '#561d2a',
+  dialogTitle: {
+    color: COLORS.text,
+    fontSize: 25,
+    lineHeight: 31,
+    fontWeight: '800',
   },
-  actionButtonDisabled: {
-    opacity: 0.6,
-  },
-  actionButtonLabel: {
-    color: '#ffffff',
-    fontWeight: '700',
-    fontSize: 13,
-  },
-  actionButtonLabelSubtle: {
-    color: '#d9f2ff',
-  },
-  actionButtonLabelDanger: {
-    color: '#ffd7df',
-  },
-  keyValueRow: {
-    paddingVertical: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#20364f',
-  },
-  keyValueLabel: {
-    color: '#86a0bb',
-    fontSize: 12,
-    marginBottom: 3,
-  },
-  keyValueValue: {
-    color: '#f2f7fb',
+  dialogSubtitle: {
+    color: COLORS.textMuted,
     fontSize: 14,
     lineHeight: 20,
   },
-  issueText: {
-    color: '#cbd8e6',
-    fontSize: 14,
-    lineHeight: 21,
-    marginBottom: 8,
+  dialogInput: {
+    minHeight: 52,
+    borderRadius: 10,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 14,
+    color: COLORS.text,
+    fontSize: 16,
   },
-  logLine: {
-    color: '#b9cbe0',
-    fontSize: 12,
+  dialogInputTall: {
+    minHeight: 86,
+    paddingTop: 14,
+    textAlignVertical: 'top',
+  },
+  dialogActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+  },
+  dialogButton: {
+    minHeight: 44,
+    paddingHorizontal: 16,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dialogButtonPrimary: {
+    backgroundColor: COLORS.text,
+  },
+  dialogButtonSubtle: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  dialogButtonPressed: {
+    opacity: 0.88,
+  },
+  dialogButtonText: {
+    fontSize: 14,
     lineHeight: 18,
-    marginBottom: 6,
-    fontFamily: Platform.select({ios: 'Menlo', android: 'monospace', default: 'monospace'}),
+    fontWeight: '800',
   },
-  emptyState: {
-    borderRadius: 18,
-    backgroundColor: '#0c1728',
-    padding: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
+  dialogButtonTextMain: {
+    color: COLORS.background,
   },
-  emptyBody: {
-    color: '#9db0c5',
-    fontSize: 14,
-    lineHeight: 21,
-    textAlign: 'center',
-  },
-  loadingBlock: {
-    paddingVertical: 32,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pressed: {
-    opacity: 0.85,
+  dialogButtonTextSubtle: {
+    color: COLORS.text,
   },
 });
 

@@ -1,6 +1,6 @@
-package com.dualapp.dualappengine
+package com.hoangnamvu.app.dualappengine
 
-import com.dualapp.generated.NativeDualAppEngineSpec
+import com.hoangnamvu.app.generated.NativeDualAppEngineSpec
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -15,6 +15,11 @@ class DualAppEngineModule(reactContext: ReactApplicationContext) :
   private val executor = Executors.newSingleThreadExecutor()
   private val manager = DualAppEngineManager.get(reactContext.applicationContext)
 
+  override fun getAppLanguage(promise: Promise) = runAsync(promise) { manager.getAppLanguage() }
+
+  override fun setAppLanguage(languageCode: String, promise: Promise) =
+      runAsync(promise) { manager.setAppLanguage(languageCode) }
+
   override fun listCloneableApps(promise: Promise) = runAsync(promise) { manager.listCloneableApps() }
 
   override fun listImportedApps(promise: Promise) = runAsync(promise) { manager.listImportedApps() }
@@ -22,11 +27,14 @@ class DualAppEngineModule(reactContext: ReactApplicationContext) :
   override fun importHostApp(packageName: String, promise: Promise) =
       runAsync(promise) { manager.importHostApp(packageName) }
 
-  override fun importApk(path: String, promise: Promise) =
-      runAsync(promise) { manager.importApk(path) }
+  override fun createClone(packageName: String, displayName: String?, promise: Promise) =
+      runAsync(promise) { manager.createClone(packageName, displayName) }
 
-  override fun createClone(packageName: String, promise: Promise) =
-      runAsync(promise) { manager.createClone(packageName) }
+  override fun renameClone(instanceId: String, displayName: String, promise: Promise) =
+      runAsync(promise) { manager.renameClone(instanceId, displayName) }
+
+  override fun cleanCloneData(instanceId: String, promise: Promise) =
+      runAsync(promise) { manager.cleanCloneData(instanceId) }
 
   override fun launchClone(instanceId: String, promise: Promise) =
       runAsync(promise) { manager.launchClone(instanceId) }

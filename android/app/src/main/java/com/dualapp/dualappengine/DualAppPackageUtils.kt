@@ -1,4 +1,4 @@
-package com.dualapp.dualappengine
+package com.hoangnamvu.app.dualappengine
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
@@ -11,15 +11,7 @@ import android.graphics.drawable.Drawable
 import android.os.Build
 import android.util.Base64
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.util.Locale
-
-data class ResolvedApkInput(
-    val originalPath: String,
-    val installPath: String,
-    val splitApk: Boolean,
-    val packageInfo: PackageInfo,
-)
 
 @Suppress("DEPRECATION")
 fun getPackageInfoCompat(packageManager: PackageManager, packageName: String, flags: Int = 0): PackageInfo? {
@@ -41,45 +33,6 @@ fun getInstalledPackagesCompat(packageManager: PackageManager): List<PackageInfo
   } else {
     packageManager.getInstalledPackages(0)
   }
-}
-
-@Suppress("DEPRECATION")
-fun getArchivePackageInfoCompat(packageManager: PackageManager, apkPath: String): PackageInfo? {
-  return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-    packageManager.getPackageArchiveInfo(apkPath, PackageManager.PackageInfoFlags.of(0))
-  } else {
-    packageManager.getPackageArchiveInfo(apkPath, 0)
-  }
-}
-
-fun resolveApkInput(context: Context, rawPath: String): ResolvedApkInput {
-  val input = File(rawPath)
-  require(input.exists()) { "APK path does not exist: $rawPath" }
-
-  val apkFiles =
-      if (input.isDirectory) {
-        input.listFiles { file -> file.extension.lowercase(Locale.US) == "apk" }?.toList().orEmpty()
-      } else {
-        listOf(input)
-      }
-
-  require(apkFiles.isNotEmpty()) { "No APK files found at: $rawPath" }
-
-  val baseApk =
-      apkFiles.firstOrNull { it.name.equals("base.apk", ignoreCase = true) }
-          ?: apkFiles.firstOrNull { !it.name.contains("split", ignoreCase = true) }
-          ?: apkFiles.first()
-
-  val packageInfo =
-      getArchivePackageInfoCompat(context.packageManager, baseApk.absolutePath)
-          ?: throw IllegalArgumentException("Unable to inspect APK archive: ${baseApk.absolutePath}")
-
-  return ResolvedApkInput(
-      originalPath = input.absolutePath,
-      installPath = baseApk.absolutePath,
-      splitApk = apkFiles.size > 1 || baseApk.name.contains("split", ignoreCase = true),
-      packageInfo = packageInfo,
-  )
 }
 
 fun iconToDataUri(context: Context, drawable: Drawable?): String {

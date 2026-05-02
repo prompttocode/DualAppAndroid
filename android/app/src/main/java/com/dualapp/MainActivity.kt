@@ -1,4 +1,4 @@
-package com.dualapp
+package com.hoangnamvu.app
 
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate

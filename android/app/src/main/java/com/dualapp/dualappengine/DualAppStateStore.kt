@@ -1,4 +1,4 @@
-package com.dualapp.dualappengine
+package com.hoangnamvu.app.dualappengine
 
 import android.content.Context
 import java.io.File
@@ -27,6 +27,7 @@ data class CloneRecord(
     val state: String,
     val createdAt: Long,
     val lastLaunchAt: Long?,
+    val runtimePreparedAt: Long?,
     val compatFlags: List<String>,
     val sourceType: String,
 )
@@ -171,6 +172,7 @@ private fun CloneRecord.toJson(): JSONObject =
         .put("state", state)
         .put("createdAt", createdAt)
         .put("lastLaunchAt", lastLaunchAt ?: JSONObject.NULL)
+        .put("runtimePreparedAt", runtimePreparedAt ?: JSONObject.NULL)
         .put("compatFlags", JSONArray().apply { compatFlags.forEach { put(it) } })
         .put("sourceType", sourceType)
 
@@ -228,6 +230,12 @@ private fun JSONArray?.toClones(): List<CloneRecord> {
                     null
                   } else {
                     item.optLong("lastLaunchAt")
+                  },
+              runtimePreparedAt =
+                  if (item.isNull("runtimePreparedAt")) {
+                    null
+                  } else {
+                    item.optLong("runtimePreparedAt")
                   },
               compatFlags = flags,
               sourceType = item.optString("sourceType"),

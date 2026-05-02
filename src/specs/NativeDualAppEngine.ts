@@ -1,5 +1,5 @@
-import type {TurboModule} from 'react-native';
-import {TurboModuleRegistry} from 'react-native';
+import type { TurboModule } from 'react-native';
+import { TurboModuleRegistry } from 'react-native';
 
 export type CompatibilityProfile = Readonly<{
   packagePattern: string;
@@ -46,6 +46,10 @@ export type CloneInstance = Readonly<{
   displayName: string;
   icon: string;
   state: string;
+  readinessState: string;
+  readinessLabel: string;
+  readinessHint: string;
+  storageBytes: number;
   createdAt: number;
   lastLaunchAt: number | null;
   compatFlags: ReadonlyArray<string>;
@@ -117,11 +121,17 @@ export type EngineHealthReport = Readonly<{
 }>;
 
 export interface Spec extends TurboModule {
+  getAppLanguage(): Promise<string>;
+  setAppLanguage(languageCode: string): Promise<string>;
   listCloneableApps(): Promise<ReadonlyArray<HostApp>>;
   listImportedApps(): Promise<ReadonlyArray<ImportedApp>>;
   importHostApp(packageName: string): Promise<ImportedApp>;
-  importApk(path: string): Promise<ImportedApp>;
-  createClone(packageName: string): Promise<CloneInstance>;
+  createClone(
+    packageName: string,
+    displayName: string | null,
+  ): Promise<CloneInstance>;
+  renameClone(instanceId: string, displayName: string): Promise<CloneInstance>;
+  cleanCloneData(instanceId: string): Promise<CloneInstance>;
   launchClone(instanceId: string): Promise<LaunchResult>;
   listClones(): Promise<ReadonlyArray<CloneInstance>>;
   deleteClone(instanceId: string): Promise<void>;

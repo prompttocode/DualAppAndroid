@@ -1,4 +1,4 @@
-package com.dualapp.dualappengine
+package com.hoangnamvu.app.dualappengine
 
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque

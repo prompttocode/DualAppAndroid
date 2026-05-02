@@ -1,4 +1,4 @@
-package com.dualapp.dualappengine
+package com.hoangnamvu.app.dualappengine
 
 import android.Manifest
 import android.content.Context
@@ -15,6 +15,20 @@ import top.niunaijun.blackbox.entity.pm.InstallResult
 class DualAppEngineManager private constructor(private val appContext: Context) {
   private val stateStore = DualAppStateStore(appContext)
   private val packageManager = appContext.packageManager
+  private val settingsPrefs =
+      appContext.getSharedPreferences(APP_SETTINGS_PREFS, Context.MODE_PRIVATE)
+
+  fun getAppLanguage(): String {
+    return normalizeAppLanguageCode(
+        settingsPrefs.getString(KEY_APP_LANGUAGE, DEFAULT_APP_LANGUAGE),
+    )
+  }
+
+  fun setAppLanguage(languageCode: String): String {
+    val normalizedLanguageCode = normalizeAppLanguageCode(languageCode)
+    settingsPrefs.edit().putString(KEY_APP_LANGUAGE, normalizedLanguageCode).apply()
+    return normalizedLanguageCode
+  }
 
   fun listCloneableApps(): List<Map<String, Any?>> {
     val clonesByPackage =
@@ -25,15 +39,20 @@ class DualAppEngineManager private constructor(private val appContext: Context) 
         .filter { it.packageName != appContext.packageName }
         .filter { packageManager.getLaunchIntentForPackage(it.packageName) != null }
         .map { packageInfo ->
+          val applicationInfo =
+              packageInfo.applicationInfo
+                  ?: throw IllegalStateException(
+                      "ApplicationInfo missing for installed package ${packageInfo.packageName}",
+                  )
           val profile = DualAppCompatibilityRegistry.resolve(packageInfo.packageName)
           mapOf(
               "package" to packageInfo.packageName,
-              "label" to packageInfo.applicationInfo.loadLabel(packageManager).toString(),
+              "label" to applicationInfo.loadLabel(packageManager).toString(),
               "version" to (packageInfo.versionName ?: "0"),
-              "icon" to iconToDataUri(appContext, packageInfo.applicationInfo.loadIcon(packageManager)),
+              "icon" to iconToDataUri(appContext, applicationInfo.loadIcon(packageManager)),
               "sourceType" to "host",
-              "splitApk" to !(packageInfo.applicationInfo.splitSourceDirs.isNullOrEmpty()),
-              "abi" to buildAbiSummary(packageInfo.applicationInfo, packageInfo),
+              "splitApk" to !(applicationInfo.splitSourceDirs.isNullOrEmpty()),
+              "abi" to buildAbiSummary(applicationInfo, packageInfo),
               "managedCloneCount" to (clonesByPackage[packageInfo.packageName] ?: 0),
               "compatibilityProfile" to profile.toMap(),
           )
@@ -69,17 +88,20 @@ class DualAppEngineManager private constructor(private val appContext: Context) 
     val packageInfo =
         getPackageInfoCompat(packageManager, packageName)
             ?: throw IllegalArgumentException("Package is not installed on host: $packageName")
+    val applicationInfo =
+        packageInfo.applicationInfo
+            ?: throw IllegalStateException("ApplicationInfo missing for installed package $packageName")
 
     val record =
         ImportedAppRecord(
             packageName = packageInfo.packageName,
-            displayName = packageInfo.applicationInfo.loadLabel(packageManager).toString(),
-            icon = iconToDataUri(appContext, packageInfo.applicationInfo.loadIcon(packageManager)),
+            displayName = applicationInfo.loadLabel(packageManager).toString(),
+            icon = iconToDataUri(appContext, applicationInfo.loadIcon(packageManager)),
             versionName = packageInfo.versionName ?: "0",
             sourceType = "host",
             sourceRef = packageInfo.packageName,
-            splitApk = !(packageInfo.applicationInfo.splitSourceDirs.isNullOrEmpty()),
-            abi = buildAbiSummary(packageInfo.applicationInfo, packageInfo),
+            splitApk = !(applicationInfo.splitSourceDirs.isNullOrEmpty()),
+            abi = buildAbiSummary(applicationInfo, packageInfo),
             importedAt = System.currentTimeMillis(),
             lastSyncedAt = System.currentTimeMillis(),
         )
@@ -90,40 +112,7 @@ class DualAppEngineManager private constructor(private val appContext: Context) 
     return importedToMap(record)
   }
 
-  fun importApk(rawPath: String): Map<String, Any?> {
-    val resolved = resolveApkInput(appContext, rawPath)
-    val packageInfo = resolved.packageInfo
-    val archiveInfo = packageInfo.applicationInfo.apply { sourceDir = resolved.installPath; publicSourceDir = resolved.installPath }
-    val record =
-        ImportedAppRecord(
-            packageName = packageInfo.packageName,
-            displayName = archiveInfo.loadLabel(packageManager).toString(),
-            icon = iconToDataUri(appContext, archiveInfo.loadIcon(packageManager)),
-            versionName = packageInfo.versionName ?: "0",
-            sourceType = "apk",
-            sourceRef = resolved.originalPath,
-            splitApk = resolved.splitApk,
-            abi = buildAbiSummary(packageInfo.applicationInfo, packageInfo),
-            importedAt = System.currentTimeMillis(),
-            lastSyncedAt = System.currentTimeMillis(),
-        )
-
-    stateStore.saveImportedApp(record)
-    stateStore.updateLastError(null)
-    DualAppLogStore.add(
-        "INFO",
-        "Imported APK source ${record.packageName} from ${record.sourceRef}",
-    )
-    if (record.splitApk) {
-      DualAppLogStore.add(
-          "WARN",
-          "Split APK source detected for ${record.packageName}. v1 installs the base APK path and may need manual compatibility fixes.",
-      )
-    }
-    return importedToMap(record)
-  }
-
-  fun createClone(packageName: String): Map<String, Any?> {
+  fun createClone(packageName: String, preferredDisplayName: String?): Map<String, Any?> {
     val imported =
         stateStore.getImportedApp(packageName)
             ?: runCatching { importHostApp(packageName) }.getOrNull()?.let {
@@ -150,16 +139,19 @@ class DualAppEngineManager private constructor(private val appContext: Context) 
     val cloneOrdinal =
         stateStore.listClones().count { it.packageName == packageName } + 1
     val profile = DualAppCompatibilityRegistry.resolve(packageName)
+    val resolvedDisplayName =
+        preferredDisplayName.toNormalizedDisplayName() ?: "${imported.displayName} $cloneOrdinal"
     val clone =
         CloneRecord(
             instanceId = UUID.randomUUID().toString(),
             packageName = imported.packageName,
             virtualUserId = virtualUserId,
-            displayName = "${imported.displayName} #$cloneOrdinal",
+            displayName = resolvedDisplayName,
             icon = imported.icon,
             state = "ready",
             createdAt = System.currentTimeMillis(),
             lastLaunchAt = null,
+            runtimePreparedAt = null,
             compatFlags = profile.hookFlags,
             sourceType = imported.sourceType,
         )
@@ -171,6 +163,51 @@ class DualAppEngineManager private constructor(private val appContext: Context) 
         "Created clone ${clone.instanceId} for ${clone.packageName} on virtual user $virtualUserId",
     )
     return cloneToMap(clone)
+  }
+
+  fun renameClone(instanceId: String, preferredDisplayName: String): Map<String, Any?> {
+    val clone = stateStore.findClone(instanceId) ?: throw IllegalArgumentException("Clone not found: $instanceId")
+    val resolvedDisplayName = preferredDisplayName.toNormalizedDisplayName() ?: clone.displayName
+    val updated = clone.copy(displayName = resolvedDisplayName)
+    stateStore.upsertClone(updated)
+    stateStore.updateLastError(null)
+    DualAppLogStore.add(
+        "INFO",
+        "Renamed clone ${clone.instanceId} from ${clone.displayName} to ${updated.displayName}",
+    )
+    return cloneToMap(updated)
+  }
+
+  fun cleanCloneData(instanceId: String): Map<String, Any?> {
+    val clone = stateStore.findClone(instanceId) ?: throw IllegalArgumentException("Clone not found: $instanceId")
+    val imported =
+        stateStore.getImportedApp(clone.packageName)
+            ?: throw IllegalStateException("Imported source missing for ${clone.packageName}")
+
+    if (BlackBoxCore.get().isInstalled(clone.packageName, clone.virtualUserId)) {
+      BlackBoxCore.get().stopPackage(clone.packageName, clone.virtualUserId)
+      BlackBoxCore.get().clearPackage(clone.packageName, clone.virtualUserId)
+    } else {
+      val reinstall = installImportedPackage(imported, clone.virtualUserId)
+      if (!reinstall.success) {
+        stateStore.updateLastError(reinstall.msg)
+        throw IllegalStateException(reinstall.msg ?: "Failed to reinstall clone before cleaning")
+      }
+    }
+
+    val updated =
+        clone.copy(
+            state = "ready",
+            lastLaunchAt = null,
+            runtimePreparedAt = null,
+        )
+    stateStore.upsertClone(updated)
+    stateStore.updateLastError(null)
+    DualAppLogStore.add(
+        "INFO",
+        "Cleared data for clone ${clone.instanceId} on virtual user ${clone.virtualUserId}",
+    )
+    return cloneToMap(updated)
   }
 
   fun launchClone(instanceId: String): Map<String, Any?> {
@@ -281,23 +318,10 @@ class DualAppEngineManager private constructor(private val appContext: Context) 
                 "kind" to "manifest",
             ),
             mapOf(
-                "name" to Manifest.permission.REQUEST_INSTALL_PACKAGES,
-                "granted" to packageManager.canRequestPackageInstalls(),
-                "kind" to "special",
-            ),
-            mapOf(
                 "name" to Manifest.permission.POST_NOTIFICATIONS,
                 "granted" to
                     (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                         ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) ==
-                            PackageManager.PERMISSION_GRANTED),
-                "kind" to "runtime",
-            ),
-            mapOf(
-                "name" to Manifest.permission.READ_MEDIA_IMAGES,
-                "granted" to
-                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                        ContextCompat.checkSelfPermission(appContext, Manifest.permission.READ_MEDIA_IMAGES) ==
                             PackageManager.PERMISSION_GRANTED),
                 "kind" to "runtime",
             ),
@@ -309,7 +333,7 @@ class DualAppEngineManager private constructor(private val appContext: Context) 
 
     val warnings = mutableListOf<String>()
     if (imported?.splitApk == true) {
-      warnings.add("Split APK source is imported in base-only mode. Complex bundles may still fail.")
+      warnings.add("This source uses split packages. Complex bundles may still fail.")
     }
     if ((profile?.get("requiresGms") as? Boolean) == true && !BlackBoxCore.get().isSupportGms()) {
       warnings.add("This package expects Google services, but bundled GMS is not enabled in v1.")
@@ -360,20 +384,7 @@ class DualAppEngineManager private constructor(private val appContext: Context) 
   private fun installImportedPackage(imported: ImportedAppRecord, virtualUserId: Int): InstallResult {
     return when (imported.sourceType) {
       "host" -> BlackBoxCore.get().installPackageAsUser(imported.packageName, virtualUserId)
-      "apk" -> {
-        val installTarget = resolveStoredApkInstallPath(imported.sourceRef)
-        BlackBoxCore.get().installPackageAsUser(File(installTarget), virtualUserId)
-      }
       else -> InstallResult().installError("Unsupported source type: ${imported.sourceType}")
-    }
-  }
-
-  private fun resolveStoredApkInstallPath(sourceRef: String): String {
-    val source = File(sourceRef)
-    return if (source.isDirectory) {
-      resolveApkInput(appContext, sourceRef).installPath
-    } else {
-      source.absolutePath
     }
   }
 
@@ -396,6 +407,9 @@ class DualAppEngineManager private constructor(private val appContext: Context) 
   }
 
   private fun cloneToMap(clone: CloneRecord): Map<String, Any?> {
+    val storageBytes = computeCloneStorageBytes(clone)
+    val profile = DualAppCompatibilityRegistry.resolve(clone.packageName)
+    val readiness = deriveCloneReadiness(clone, storageBytes, profile)
     return mapOf(
         "instanceId" to clone.instanceId,
         "packageName" to clone.packageName,
@@ -403,16 +417,133 @@ class DualAppEngineManager private constructor(private val appContext: Context) 
         "displayName" to clone.displayName,
         "icon" to clone.icon,
         "state" to clone.state,
+        "readinessState" to readiness.state,
+        "readinessLabel" to readiness.label,
+        "readinessHint" to readiness.hint,
+        "storageBytes" to storageBytes.toDouble(),
         "createdAt" to clone.createdAt.toDouble(),
         "lastLaunchAt" to clone.lastLaunchAt?.toDouble(),
         "compatFlags" to clone.compatFlags,
         "sourceType" to clone.sourceType,
-        "compatibilityProfile" to DualAppCompatibilityRegistry.resolve(clone.packageName).toMap(),
+        "compatibilityProfile" to profile.toMap(),
     )
   }
 
+  private fun deriveCloneReadiness(
+      clone: CloneRecord,
+      storageBytes: Long,
+      profile: CompatibilityProfileModel,
+  ): CloneReadinessModel {
+    val hasUserLaunch = clone.lastLaunchAt != null
+    val gmsUnsupported = profile.requiresGms && !BlackBoxCore.get().isSupportGms()
+    val readyThresholdBytes = readinessThresholdBytes(profile)
+
+    return when {
+      clone.state == "error" && gmsUnsupported ->
+          CloneReadinessModel(
+              state = "limited_compatibility",
+              label = "Có thể không tương thích",
+              hint = "App này cần dịch vụ Google hoặc môi trường đặc biệt nên có thể vẫn lỗi dù đã tạo data.",
+          )
+      clone.state == "error" ->
+          CloneReadinessModel(
+              state = "attention",
+              label = "Cần kiểm tra",
+              hint = "Lần mở gần nhất chưa ổn định. Hãy mở lại hoặc dọn sạch dữ liệu clone nếu cần.",
+          )
+      profile.knownBroken && hasUserLaunch ->
+          CloneReadinessModel(
+              state = "limited_compatibility",
+              label = "Có thể không tương thích",
+              hint = "Nhóm app này thường không chạy ổn trong container hiện tại.",
+          )
+      !hasUserLaunch ->
+          CloneReadinessModel(
+              state = "not_initialized",
+              label = "Chưa khởi tạo xong",
+              hint = "Hãy mở app lần đầu để app tự tạo dữ liệu và môi trường làm việc riêng.",
+          )
+      gmsUnsupported && storageBytes < readyThresholdBytes ->
+          CloneReadinessModel(
+              state = "limited_compatibility",
+              label = "Có thể không tương thích",
+              hint = "App này vẫn chưa tạo đủ môi trường chạy và còn thiếu dịch vụ Google cần thiết.",
+          )
+      storageBytes < readyThresholdBytes ->
+          CloneReadinessModel(
+              state = "initializing",
+              label = "Đang khởi tạo",
+              hint = "App đã được mở nhưng còn đang tạo database, cache và cấu hình nội bộ. Hãy để app chạy thêm một lúc.",
+          )
+      else ->
+          CloneReadinessModel(
+              state = "ready",
+              label = "Đã sẵn sàng",
+              hint = "Clone đã có dữ liệu khởi tạo cơ bản và thường sẽ dùng ổn định hơn.",
+          )
+    }
+  }
+
+  private fun readinessThresholdBytes(profile: CompatibilityProfileModel): Long {
+    return when {
+      profile.knownBroken -> 16L * 1024L
+      profile.requiresGms && profile.needsNativeHook -> 192L * 1024L
+      profile.needsNativeHook -> 128L * 1024L
+      profile.requiresGms -> 96L * 1024L
+      else -> 32L * 1024L
+    }
+  }
+
+  private fun computeCloneStorageBytes(clone: CloneRecord): Long {
+    val hostDataDir = File(appContext.applicationInfo.dataDir)
+    val candidates =
+        linkedSetOf(
+            BEnvironment.getDataDir(clone.packageName, clone.virtualUserId),
+            BEnvironment.getDeDataDir(clone.packageName, clone.virtualUserId),
+        )
+
+    runCatching { BEnvironment.getExternalObbDir(clone.packageName, clone.virtualUserId) }
+        .getOrNull()
+        ?.let(candidates::add)
+
+    runCatching { BEnvironment.getExternalDataDir(clone.packageName, clone.virtualUserId) }
+        .getOrNull()
+        ?.let(candidates::add)
+
+    runCatching {
+          hostDataDir.listFiles()?.forEach { entry ->
+            val name = entry.name
+            if (name == "webview_${clone.virtualUserId}" ||
+                name.startsWith("webview_${clone.virtualUserId}_") ||
+                name.startsWith("webview_db_${clone.virtualUserId}_")) {
+              candidates.add(entry)
+            }
+          }
+        }
+        .onFailure {
+          DualAppLogStore.add(
+              "WARN",
+              "Failed to enumerate host data directories for clone storage",
+              it,
+          )
+        }
+
+    return candidates.sumOf(File::sizeRecursively)
+  }
+
   companion object {
+    private const val APP_SETTINGS_PREFS = "clone_app_settings"
+    private const val KEY_APP_LANGUAGE = "app_language"
+    private const val DEFAULT_APP_LANGUAGE = "en"
+    private val SUPPORTED_APP_LANGUAGES =
+        setOf("en", "hi", "bn", "ur", "fil", "id", "pt-BR", "es-PE", "vi")
+
     @Volatile private var instance: DualAppEngineManager? = null
+
+    private fun normalizeAppLanguageCode(languageCode: String?): String {
+      return languageCode?.takeIf(SUPPORTED_APP_LANGUAGES::contains)
+          ?: DEFAULT_APP_LANGUAGE
+    }
 
     fun get(context: Context): DualAppEngineManager {
       return instance
@@ -434,3 +565,21 @@ private fun CompatibilityProfileModel.toMap(): Map<String, Any?> =
         "knownIssues" to knownIssues,
         "hookFlags" to hookFlags,
     )
+
+private data class CloneReadinessModel(
+    val state: String,
+    val label: String,
+    val hint: String,
+)
+
+private fun String?.toNormalizedDisplayName(): String? = this?.trim()?.takeIf { it.isNotEmpty() }
+
+private fun File.sizeRecursively(): Long {
+  if (!exists()) {
+    return 0L
+  }
+  if (isFile) {
+    return length()
+  }
+  return listFiles()?.sumOf(File::sizeRecursively) ?: 0L
+}
